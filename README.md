@@ -103,9 +103,17 @@ A successful verification prints:
 verified=/mnt/backups/app/snapshot-20260101T030000Z
 ```
 
+Add `--json` for a machine-readable result:
+
+```json
+{"snapshot":"/mnt/backups/app/snapshot-20260101T030000Z","verified":true,"kind":"directory","sizeBytes":1048576,"completedAt":"2026-01-01T03:00:00Z","allowIncomplete":false}
+```
+
+A failed verification prints `verified:false` and an `error` string instead.
 The argument can be a snapshot directory, an encrypted `.tar.gz.age` artifact
-or a plain `.tar.gz` artifact. An encrypted artifact requires
-`SNAPVAULT_AGE_IDENTITY_FILE`; see [Encrypt a snapshot](#encrypt-a-snapshot).
+or a plain `.tar.gz` artifact. The `kind` is `directory`, `encrypted` or
+`plain`. An encrypted artifact requires `SNAPVAULT_AGE_IDENTITY_FILE`; see
+[Encrypt a snapshot](#encrypt-a-snapshot).
 
 To verify a snapshot that has no `COMPLETE` marker, add the
 `--allow-incomplete` option. The backup script uses this option internally.
@@ -119,6 +127,7 @@ sizes and metadata only; it hashes nothing:
 ./snapvault-status.sh /backups
 ./snapvault-status.sh /backups --json
 ./snapvault-status.sh /backups --retention-days 7
+./snapvault-status.sh /backups --latest
 ```
 
 The text output has one row per entry with its kind (`plain`, `encrypted`,
@@ -129,6 +138,17 @@ carries the same fields plus `destination`, `retentionDays`, and each entry's
 `expired` flag and `completedAt` value when it is known. The exit code is `0`
 when at least one entry exists, `1` when the destination has no snapshots, and
 `2` when the arguments or the destination are wrong.
+
+`--latest` prints only the path of the newest complete snapshot, so restore
+automation can pipe it without parsing the table:
+
+```sh
+latest=$(./snapvault-status.sh /backups --latest)
+./snapvault-restore.sh "$latest" /mnt/app/media
+```
+
+It exits with code 1 when no complete snapshot exists. It cannot be combined
+with `--json`, `--retention-days`, `--max-age-days` or `--require-complete`.
 
 Two flags turn the report into a monitoring check:
 

@@ -4,6 +4,18 @@ All notable changes to snapvault are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `snapvault-verify.sh --json` prints one object with the snapshot path, the
+  kind (`directory`, `encrypted` or `plain`), the size in bytes, the
+  completion time and the verification result. A failed verification prints
+  `verified:false` and an `error` string.
+- `snapvault-status.sh --latest` prints only the path of the newest complete
+  snapshot. It exits with status 1 when no complete snapshot exists and
+  cannot be combined with another report option.
+
 ## [0.4.0] - 2026-11-12
 
 ### Added

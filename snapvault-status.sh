@@ -5,6 +5,7 @@ umask 077
 usage() {
   printf 'usage: snapvault-status.sh DESTINATION [--json] [--retention-days DAYS]\n' >&2
   printf '                          [--max-age-days DAYS] [--require-complete]\n' >&2
+  printf '                          [--latest]\n' >&2
 }
 
 fail() {
@@ -17,6 +18,7 @@ json=0
 retention_days=
 max_age_days=
 require_complete=0
+latest=0
 while test "$#" -gt 0; do
   case "$1" in
     --json)
@@ -41,6 +43,10 @@ while test "$#" -gt 0; do
       ;;
     --require-complete)
       require_complete=1
+      shift
+      ;;
+    --latest)
+      latest=1
       shift
       ;;
     --help | -h)
@@ -75,6 +81,12 @@ if test -n "$max_age_days"; then
   [[ "$max_age_days" =~ ^[0-9]{1,5}$ ]] ||
     fail "--max-age-days must be a non-negative integer"
   max_age_days=$((10#$max_age_days))
+fi
+if test "$latest" = 1; then
+  if test "$json" = 1 || test -n "$retention_days" || test -n "$max_age_days" ||
+    test "$require_complete" = 1; then
+    fail "--latest cannot be combined with another report option"
+  fi
 fi
 destination=$(CDPATH= cd -- "$destination" && pwd -P)
 
@@ -200,6 +212,23 @@ done <"$listing"
 
 sort -t "$(printf '\t')" -k1,1 "$entries" -o "$entries"
 count=$(wc -l <"$entries" | tr -d ' ')
+
+if test "$latest" = 1; then
+  latest_path=
+  latest_stamp=
+  while IFS=$'\t' read -r name kind state size age_days completed expired; do
+    test "$state" = complete || continue
+    stamp=${name##*-}
+    [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
+    if test -z "$latest_stamp" || [[ "$stamp" > "$latest_stamp" ]]; then
+      latest_stamp=$stamp
+      latest_path=$destination/$name
+    fi
+  done <"$entries"
+  test -n "$latest_path" || exit 1
+  printf '%s\n' "$latest_path"
+  exit 0
+fi
 
 problems=$(mktemp "${TMPDIR:-/tmp}/snapvault-status.XXXXXX") ||
   fail "cannot create a problem list"

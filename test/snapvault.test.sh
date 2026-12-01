@@ -146,9 +146,23 @@ grep -q 'media-sources/source.webp' "$expected/media-index.sha256" ||
 grep -q 'media-derivatives/derived.avif' "$expected/media-index.sha256" ||
   fail "media index does not list the derived media file"
 "$verify_script" "$expected" >/dev/null
+verify_json=$("$verify_script" "$expected" --json)
+printf '%s\n' "$verify_json" | grep -q '"verified":true' ||
+  fail "verify JSON does not report success"
+printf '%s\n' "$verify_json" | grep -q '"kind":"directory"' ||
+  fail "verify JSON does not report the snapshot kind"
+printf '%s\n' "$verify_json" | grep -q '"completedAt":"' ||
+  fail "verify JSON does not report the completion time"
+printf '%s\n' "$verify_json" | grep -q "\"snapshot\":\"$expected\"" ||
+  fail "verify JSON does not report the snapshot path"
 
 printf 'tampered\n' >>"$expected/database.dump"
 expect_failure "$verify_script" "$expected"
+verify_failure=$("$verify_script" "$expected" --json 2>/dev/null || true)
+printf '%s\n' "$verify_failure" | grep -q '"verified":false' ||
+  fail "verify JSON does not report a failure"
+printf '%s\n' "$verify_failure" | grep -q '"error":"' ||
+  fail "verify JSON does not report the failure reason"
 
 media_snapshot=$(run_backup 20260829T120050Z)
 printf 'tampered\n' >>"$media_snapshot/media.tar.gz"
@@ -771,6 +785,11 @@ printf '%s\n' "$status_json" | grep -q '\"name\":\"snapshot-20260829T120260Z\"' 
   fail "status JSON does not list the newest snapshot"
 printf '%s\n' "$status_json" | grep -q '\"state\":\"complete\"' ||
   fail "status JSON does not report complete snapshots"
+latest=$("$status_script" "$destination" --latest)
+test "$latest" = "$destination/snapshot-20260829T130000Z" ||
+  fail "status --latest did not print the newest complete snapshot: $latest"
+expect_failure "$status_script" "$destination" --latest --json
+expect_failure "$status_script" "$destination" --latest --retention-days 1
 if set_mtime_days_ago "$dry_run_snapshot" 4; then
   status_expired=$("$status_script" "$destination" --retention-days 1)
   printf '%s\n' "$status_expired" | grep -q 'snapshot-20000102T000000Z (expired)' ||

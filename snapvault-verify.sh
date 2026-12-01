@@ -1,19 +1,57 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+json=0
 allow_incomplete=0
-if test "${1:-}" = "--allow-incomplete"; then
-  allow_incomplete=1
-  shift
-fi
-snapshot=${1:-}
+snapshot=
+reported=
 temporary_input=
 restore_root=
 
+json_escape() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  value=${value//$'\t'/\\t}
+  value=${value//$'\n'/\\n}
+  value=${value//$'\r'/\\r}
+  printf '%s' "$value"
+}
+
 fail() {
+  if test "$json" = 1; then
+    printf '{"snapshot":"%s","verified":false,"error":"%s"}\n' \
+      "$(json_escape "${reported:-$snapshot}")" "$(json_escape "$*")"
+  fi
   printf 'snapvault-verify: %s\n' "$*" >&2
   exit 1
 }
+
+while test "$#" -gt 0; do
+  case "$1" in
+    --json)
+      json=1
+      shift
+      ;;
+    --allow-incomplete)
+      allow_incomplete=1
+      shift
+      ;;
+    --help | -h)
+      printf 'usage: snapvault-verify.sh SNAPSHOT [--allow-incomplete] [--json]\n'
+      exit 0
+      ;;
+    -*)
+      fail "unknown option: $1"
+      ;;
+    *)
+      test -z "$snapshot" || fail "only one snapshot path is allowed"
+      snapshot=$1
+      shift
+      ;;
+  esac
+done
+reported=$snapshot
 
 cleanup() {
   if test -n "$temporary_input" && test -d "$temporary_input"; then
@@ -69,6 +107,14 @@ case "$tar_bin" in
       fail "tar was not found"
     ;;
 esac
+
+path_size_bytes() {
+  if test -d "$1"; then
+    du -sk "$1" | awk '{ print $1 * 1024 }'
+    return 0
+  fi
+  wc -c <"$1" | tr -d ' '
+}
 
 test -n "$snapshot" || fail "snapshot path is required"
 case "$snapshot" in
@@ -126,6 +172,7 @@ snapshot=$(CDPATH= cd -- "$snapshot" && pwd -P) ||
 test "$snapshot" != "/" || fail "snapshot must not be the filesystem root"
 if test "$materialized" -eq 0; then
   reported=$snapshot
+  artifact_kind=directory
 fi
 
 if test "$allow_incomplete" -eq 0; then
@@ -157,4 +204,17 @@ restore_root=$(mktemp -d)
   sha256_check "$snapshot/media-index.sha256"
 ) >/dev/null || fail "media index verification failed"
 
-printf 'verified=%s\n' "$reported"
+completed_at=
+if test -f "$snapshot/COMPLETE"; then
+  completed_at=$(sed -n 's/^completed_at=//p' "$snapshot/COMPLETE" | head -n 1)
+  [[ "$completed_at" =~ ^[0-9A-Za-z:._+-]+$ ]] || completed_at=
+fi
+size_bytes=$(path_size_bytes "$reported")
+if test "$json" = 1; then
+  printf '{"snapshot":"%s","verified":true,"kind":"%s","sizeBytes":%s,"completedAt":"%s","allowIncomplete":%s}\n' \
+    "$(json_escape "$reported")" "${artifact_kind:-directory}" "$size_bytes" \
+    "$(json_escape "$completed_at")" \
+    "$(test "$allow_incomplete" = 1 && printf true || printf false)"
+else
+  printf 'verified=%s\n' "$reported"
+fi
