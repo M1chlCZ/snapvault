@@ -22,6 +22,14 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
+check_only=0
+for argument in "$@"; do
+  case "$argument" in
+    --check) check_only=1 ;;
+    *) fail "unknown argument: $argument" ;;
+  esac
+done
+
 require_value() {
   local name=$1
   local value=${!name:-}
@@ -29,6 +37,24 @@ require_value() {
   case "$value" in
     *'$'*|*'${'*|*'}'*) fail "$name contains an unresolved variable" ;;
   esac
+}
+
+validate_retention_env() {
+  retention_days=${SNAPVAULT_RETENTION_DAYS:-}
+  retention_dry_run=${SNAPVAULT_RETENTION_DRY_RUN:-}
+  case "$retention_dry_run" in
+    ''|0) retention_dry_run=0 ;;
+    1) retention_dry_run=1 ;;
+    *) fail "SNAPVAULT_RETENTION_DRY_RUN must be 0 or 1" ;;
+  esac
+  if test -n "$retention_days" && test -n "$remote"; then
+    printf 'snapvault: warning: SNAPVAULT_RETENTION_DAYS is ignored in remote mode; remote artifacts are never deleted\n' >&2
+    retention_days=
+  fi
+  if test -n "$retention_days"; then
+    [[ "$retention_days" =~ ^[0-9]{1,5}$ ]] ||
+      fail "SNAPVAULT_RETENTION_DAYS must be a non-negative integer"
+  fi
 }
 
 snapshot_prefix_from_env() {
@@ -269,6 +295,31 @@ timestamp=${SNAPVAULT_TIMESTAMP:-$(date -u +%Y%m%dT%H%M%SZ)}
 snapshot_name="$snapshot_prefix-$timestamp"
 final_snapshot="$backup_destination/$snapshot_name"
 test ! -e "$final_snapshot" || fail "snapshot already exists: $snapshot_name"
+
+if test "$check_only" = 1; then
+  validate_retention_env
+  test -w "$backup_destination" && test -x "$backup_destination" ||
+    fail "SNAPVAULT_BACKUP_DESTINATION must be writable"
+  test -r "$media_root" && test -x "$media_root" ||
+    fail "SNAPVAULT_MEDIA_ROOT must be readable"
+  next_snapshot=$final_snapshot
+  if test -n "$age_recipient" || test -n "$remote"; then
+    next_artifact_name="$snapshot_name.tar.gz"
+    if test -n "$age_recipient"; then
+      next_artifact_name="$next_artifact_name.age"
+    fi
+    if test -n "$remote"; then
+      next_snapshot="$remote:$remote_dir/$next_artifact_name"
+    else
+      test ! -e "$backup_destination/$next_artifact_name" ||
+        fail "snapshot artifact already exists: $next_artifact_name"
+      next_snapshot="$backup_destination/$next_artifact_name"
+    fi
+  fi
+  printf '%s\n' "$next_snapshot"
+  exit 0
+fi
+
 temporary_snapshot=$(mktemp -d "$backup_destination/.$snapshot_name.incomplete.XXXXXX")
 media_file_list="$temporary_snapshot/.media-files"
 
@@ -382,20 +433,8 @@ if test -n "$temporary_transport" && test -d "$temporary_transport"; then
   temporary_transport=
 fi
 
-retention_days=${SNAPVAULT_RETENTION_DAYS:-}
-retention_dry_run=${SNAPVAULT_RETENTION_DRY_RUN:-}
-case "$retention_dry_run" in
-  ''|0) retention_dry_run=0 ;;
-  1) retention_dry_run=1 ;;
-  *) fail "SNAPVAULT_RETENTION_DRY_RUN must be 0 or 1" ;;
-esac
-if test -n "$retention_days" && test -n "$remote"; then
-  printf 'snapvault: warning: SNAPVAULT_RETENTION_DAYS is ignored in remote mode; remote artifacts are never deleted\n' >&2
-  retention_days=
-fi
+validate_retention_env
 if test -n "$retention_days"; then
-  [[ "$retention_days" =~ ^[0-9]{1,5}$ ]] ||
-    fail "SNAPVAULT_RETENTION_DAYS must be a non-negative integer"
   retention_listing=$(mktemp "${TMPDIR:-/tmp}/snapvault-retention.XXXXXX") ||
     fail "cannot create a retention listing"
   if ! find "$backup_destination" \

@@ -855,4 +855,168 @@ mkdir "$test_root/status-empty-age"
 expect_exit 1 "$status_script" "$test_root/status-empty-age" --max-age-days 1
 expect_exit 2 "$status_script" "$destination" --max-age-days nope
 
-printf 'PASS: snapshots are complete, verified, restorable, encryptable and remotely publishable\n'
+check_destination="$test_root/check-backups"
+check_ssh_log="$test_root/check-ssh.log"
+mkdir -p "$check_destination"
+: >"$check_ssh_log"
+
+check_env() {
+  env \
+    SNAPVAULT_BACKUP_DESTINATION="$check_destination" \
+    SNAPVAULT_MEDIA_ROOT="$media_root" \
+    SNAPVAULT_DATABASE_URL="postgres://backup-test" \
+    SNAPVAULT_PG_DUMP_BIN="$fake_bin/pg_dump" \
+    SNAPVAULT_TIMESTAMP=20260829T160000Z \
+    "$@"
+}
+
+expect_check_failure() {
+  local message=$1
+  local pattern=$2
+  shift 2
+  local status=0
+  check_env "$@" "$backup_script" --check >/dev/null 2>"$test_root/check.err" ||
+    status=$?
+  test "$status" -eq 1 ||
+    fail "--check did not exit 1 for $message (exit $status)"
+  grep -q "$pattern" "$test_root/check.err" ||
+    fail "--check rejected $message with the wrong error: $(cat "$test_root/check.err")"
+}
+
+check_output=$(check_env "$backup_script" --check) ||
+  fail "--check failed on a healthy configuration"
+test "$check_output" = "$check_destination/snapshot-20260829T160000Z" ||
+  fail "--check did not print the next snapshot path: $check_output"
+if find "$check_destination" -mindepth 1 -print -quit | grep -q .; then
+  fail "--check wrote into the backup destination"
+fi
+
+age_check_output=$(check_env \
+  SNAPVAULT_AGE_RECIPIENT="$recipient" \
+  SNAPVAULT_AGE_BIN="$fake_bin/age" \
+  "$backup_script" --check) ||
+  fail "--check failed with age encryption"
+test "$age_check_output" = "$check_destination/snapshot-20260829T160000Z.tar.gz.age" ||
+  fail "--check did not print the encrypted artifact path: $age_check_output"
+if find "$check_destination" -mindepth 1 -print -quit | grep -q .; then
+  fail "--check with age encryption wrote into the backup destination"
+fi
+
+remote_check_output=$(check_env \
+  SNAPVAULT_REMOTE="fake@remote.example" \
+  SNAPVAULT_REMOTE_DIR="$remote_dir" \
+  SNAPVAULT_SSH_BIN="$fake_bin/ssh" \
+  FAKE_SSH_LOG="$check_ssh_log" \
+  "$backup_script" --check) ||
+  fail "--check failed with a remote target"
+expected_remote_check="fake@remote.example:$remote_dir/snapshot-20260829T160000Z.tar.gz"
+test "$remote_check_output" = "$expected_remote_check" ||
+  fail "--check did not print the remote artifact path: $remote_check_output"
+test ! -s "$check_ssh_log" || fail "--check connected to the remote host"
+test ! -e "$remote_dir/snapshot-20260829T160000Z.tar.gz" ||
+  fail "--check published a remote artifact"
+if find "$check_destination" -mindepth 1 -print -quit | grep -q .; then
+  fail "--check with a remote target wrote into the backup destination"
+fi
+
+remote_age_check_output=$(check_env \
+  SNAPVAULT_AGE_RECIPIENT="$recipient" \
+  SNAPVAULT_AGE_BIN="$fake_bin/age" \
+  SNAPVAULT_REMOTE="fake@remote.example" \
+  SNAPVAULT_REMOTE_DIR="$remote_dir" \
+  SNAPVAULT_SSH_BIN="$fake_bin/ssh" \
+  FAKE_SSH_LOG="$check_ssh_log" \
+  "$backup_script" --check) ||
+  fail "--check failed with a remote encrypted target"
+expected_remote_age_check="fake@remote.example:$remote_dir/snapshot-20260829T160000Z.tar.gz.age"
+test "$remote_age_check_output" = "$expected_remote_age_check" ||
+  fail "--check did not print the encrypted remote path: $remote_age_check_output"
+test ! -s "$check_ssh_log" || fail "--check connected to the remote host"
+if find "$check_destination" -mindepth 1 -print -quit | grep -q .; then
+  fail "--check with a remote encrypted target wrote into the backup destination"
+fi
+
+expect_check_failure "a missing pg_dump" \
+  'pg_dump was not found' \
+  SNAPVAULT_PG_DUMP_BIN=snapvault-missing-pg-dump
+expect_check_failure "a missing tar" \
+  'tar was not found' \
+  SNAPVAULT_TAR_BIN=snapvault-missing-tar
+expect_check_failure "a missing age" \
+  'age was not found' \
+  SNAPVAULT_AGE_RECIPIENT="$recipient" \
+  SNAPVAULT_AGE_BIN=snapvault-missing-age
+expect_check_failure "a relative destination" \
+  'must be an absolute path' \
+  SNAPVAULT_BACKUP_DESTINATION=relative-check-destination
+expect_check_failure "a missing destination" \
+  'must be an existing directory' \
+  SNAPVAULT_BACKUP_DESTINATION="$test_root/missing-check-destination"
+expect_check_failure "a destination equal to the media root" \
+  'must be different' \
+  SNAPVAULT_BACKUP_DESTINATION="$media_root"
+check_readonly="$test_root/check-readonly"
+mkdir "$check_readonly"
+chmod 500 "$check_readonly"
+if test ! -w "$check_readonly"; then
+  expect_check_failure "an unwritable destination" \
+    'SNAPVAULT_BACKUP_DESTINATION must be writable' \
+    SNAPVAULT_BACKUP_DESTINATION="$check_readonly"
+fi
+chmod 700 "$check_readonly"
+rmdir "$check_readonly"
+check_unreadable="$test_root/check-unreadable"
+mkdir "$check_unreadable"
+printf 'bytes\n' >"$check_unreadable/media.bin"
+chmod 300 "$check_unreadable"
+if test ! -r "$check_unreadable"; then
+  expect_check_failure "an unreadable media root" \
+    'SNAPVAULT_MEDIA_ROOT must be readable' \
+    SNAPVAULT_MEDIA_ROOT="$check_unreadable"
+fi
+chmod 700 "$check_unreadable"
+rm -rf "$check_unreadable"
+expect_check_failure "a bad age recipient" \
+  'must be one age public key' \
+  SNAPVAULT_AGE_RECIPIENT=not-an-age-key \
+  SNAPVAULT_AGE_BIN="$fake_bin/age"
+expect_check_failure "a remote directory without a remote" \
+  'requires SNAPVAULT_REMOTE' \
+  SNAPVAULT_REMOTE_DIR="$remote_dir"
+expect_check_failure "a bad remote host" \
+  'SNAPVAULT_REMOTE must be' \
+  SNAPVAULT_REMOTE="user@-host" \
+  SNAPVAULT_REMOTE_DIR="$remote_dir" \
+  SNAPVAULT_SSH_BIN="$fake_bin/ssh"
+expect_check_failure "a missing ssh" \
+  'ssh was not found' \
+  SNAPVAULT_REMOTE="fake@remote.example" \
+  SNAPVAULT_REMOTE_DIR="$remote_dir" \
+  SNAPVAULT_SSH_BIN=snapvault-missing-ssh
+expect_check_failure "an invalid retention value" \
+  'SNAPVAULT_RETENTION_DAYS must be a non-negative integer' \
+  SNAPVAULT_RETENTION_DAYS=nope
+mkdir "$check_destination/snapshot-20260829T160000Z"
+expect_check_failure "an existing snapshot" \
+  'snapshot already exists'
+rmdir "$check_destination/snapshot-20260829T160000Z"
+touch "$check_destination/snapshot-20260829T160000Z.tar.gz.age"
+expect_check_failure "an existing artifact" \
+  'snapshot artifact already exists' \
+  SNAPVAULT_AGE_RECIPIENT="$recipient" \
+  SNAPVAULT_AGE_BIN="$fake_bin/age"
+rm -f "$check_destination/snapshot-20260829T160000Z.tar.gz.age"
+expect_exit 1 check_env "$backup_script" --check --bogus
+
+test ! -s "$check_ssh_log" || fail "--check connected to the remote host"
+if find "$check_destination" -mindepth 1 -print -quit | grep -q .; then
+  fail "a failing --check wrote into the backup destination"
+fi
+
+run_output=$(check_env "$backup_script") ||
+  fail "the backup after --check failed"
+test "$run_output" = "$check_output" ||
+  fail "the backup did not publish the path --check printed: $run_output"
+test -d "$check_output" || fail "the backup after --check did not create the snapshot"
+
+printf 'PASS: snapshots are complete, verified, restorable, encryptable, remotely publishable and preflight-checked\n'

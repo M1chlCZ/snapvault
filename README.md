@@ -91,6 +91,34 @@ The script prints the path of the final snapshot:
 /mnt/backups/app/snapshot-20260101T030000Z
 ```
 
+### Check the configuration
+
+`snapvault.sh --check` runs the preflight only. It validates the environment
+variables, the required tools, the backup destination and the media root, the
+age settings and the remote settings, then prints the path of the snapshot the
+next run would publish:
+
+```sh
+./snapvault.sh --check
+```
+
+```
+/mnt/backups/app/snapshot-20260101T030000Z
+```
+
+The check writes nothing: no snapshot, no staging directory and no remote file.
+It does not dump the database, archive or encrypt the media, and it does not
+connect to the remote host. The exit code is `0` when every prerequisite passes
+and `1` on any broken one, including an unwritable backup destination, an
+unreadable media root, an existing snapshot with the same name and, when
+retention applies, an invalid `SNAPVAULT_RETENTION_DAYS` value.
+
+The printed path follows the configured mode: a directory for a plain run, a
+`.tar.gz.age` artifact with `SNAPVAULT_AGE_RECIPIENT`, and
+`<remote>:<remote directory>/<artifact>` with `SNAPVAULT_REMOTE`.
+
+Any other argument is rejected with exit code `1`.
+
 ### Verify a snapshot
 
 ```sh
@@ -456,6 +484,8 @@ Retention covers plain snapshot directories only:
 | `snapvault.sh` | 0 | The snapshot is complete, verified and published. |
 | `snapvault.sh` | 1 | A validation error occurred. |
 | `snapvault.sh` | other | A tool failed. The exit code comes from that tool, for example `pg_dump`, `age` or `ssh`. |
+| `snapvault.sh --check` | 0 | The configuration is valid and the next snapshot path was printed. Nothing was written. |
+| `snapvault.sh --check` | 1 | A validation error occurred, or the argument is unknown. |
 | `snapvault-verify.sh` | 0 | The snapshot passed all checks. |
 | `snapvault-verify.sh` | 1 | The snapshot failed a check or the arguments are wrong. |
 | `snapvault-verify.sh` | other | A tool failed, for example `age` or `tar`. |
@@ -526,7 +556,11 @@ unresolved-variable destinations. It also covers the restore round trip,
 `--force`, missing `COMPLETE` markers, the `pg_restore` invocation, encrypted
 publication, artifact verification and restore with and without an identity,
 remote staging with a checksum and an atomic rename, a checksum mismatch, a
-remote failure without a local fallback, and plain remote publication.
+remote failure without a local fallback, plain remote publication, and the
+`--check` preflight on a healthy configuration, a missing tool, a bad
+destination, an unwritable destination, an unreadable media root, a remote
+misconfiguration, an existing snapshot and an unknown argument, plus the path
+a real run publishes after the check.
 
 The CI workflow runs the same commands on Ubuntu 24.04.
 

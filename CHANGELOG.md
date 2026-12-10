@@ -4,6 +4,17 @@ All notable changes to snapvault are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `snapvault.sh --check` runs the preflight only. It validates the environment
+  variables, the required tools, the backup destination and the media root
+  (including permissions), the age settings and the remote settings, prints the
+  path of the snapshot the next run would publish, writes nothing and exits with
+  status 0 or 1. It does not dump the database, archive or encrypt the media,
+  and it does not connect to the remote host. Any other argument is rejected.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added
